@@ -1,6 +1,6 @@
 """Create the initial TalentFlow schema."""
 from alembic import op
-from sqlalchemy import MetaData
+from sqlalchemy import ForeignKey, MetaData, Table, UniqueConstraint
 
 from app.models import Base
 
@@ -13,12 +13,27 @@ depends_on = None
 def _initial_metadata() -> MetaData:
     metadata = MetaData()
     later_tables = {"saved_jobs", "message_threads", "messages", "job_categories"}
-    later_columns = {"users": {"full_name"}, "jobs": {"created_by_user_id"}, "candidate_skills": {"source"}}
+    later_columns = {"users": {"full_name", "sso_subject", "employee_number", "department"}, "jobs": {"created_by_user_id"},
+                     "candidate_skills": {"source"}, "match_results": {"related_skills"}}
     for table in Base.metadata.sorted_tables:
         if table.name in later_tables:
             continue
-        columns = [column.name for column in table.columns if column.name not in later_columns.get(table.name, set())]
-        table.to_metadata(metadata, include_columns=columns)
+        excluded = later_columns.get(table.name, set())
+        columns = []
+        for column in table.columns:
+            if column.name in excluded:
+                continue
+            copy = column._copy()
+            if not copy.foreign_keys:
+                for key in column.foreign_keys:
+                    copy.append_foreign_key(ForeignKey(key.target_fullname, ondelete=key.ondelete, name=key.name))
+            columns.append(copy)
+        constraints = [UniqueConstraint(*[column.name for column in constraint.columns], name=constraint.name)
+                       for constraint in table.constraints
+                       if isinstance(constraint, UniqueConstraint)
+                       and not (len(constraint.columns) == 1 and next(iter(constraint.columns)).unique)
+                       and not {column.name for column in constraint.columns} & excluded]
+        Table(table.name, metadata, *columns, *constraints)
     return metadata
 
 

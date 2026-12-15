@@ -16,6 +16,7 @@ from app.core.security import create_access_token, hash_password, verify_passwor
 from app.models import Application, ApplicationStatusHistory, Candidate, CandidateSkill, Job, JobCategory, JobSkill, MatchResult, Message, MessageThread, Resume, SavedJob, Skill, User
 from app.repositories import ApplicationRepository, CandidateRepository, JobRepository, MatchRepository, ResumeRepository, UserRepository
 from app.storage import resume_storage
+from app import skills_taxonomy as taxonomy
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,8 @@ class AuthService:
         user = self.users.by_email(email.lower().strip())
         if user is None or not verify_password(password, user.password_hash):
             raise HTTPException(status_code=401, detail="Incorrect email or password", headers={"WWW-Authenticate": "Bearer"})
+        if not user.is_active:
+            raise HTTPException(status_code=403, detail="This account has been deactivated. Contact your administrator.")
         return {"access_token": create_access_token(user.id), "token_type": "bearer"}
 
     def create_hr(self, email: str, password: str, full_name: str) -> dict:
@@ -61,29 +64,44 @@ class MatchingService:
         resume_skills = [link for link in candidate.skills if link.source == "resume"]
         return bool(latest_resume and latest_resume.status == "completed" and resume_skills)
 
+    @staticmethod
+    def resume_skill_names(candidate: Candidate) -> list[str]:
+        return [link.skill.name for link in candidate.skills if link.source == "resume"]
+
+    @classmethod
+    def shares_skills(cls, candidate: Candidate, job: Job) -> bool:
+        """True when the resume holds at least one required skill, directly or through a related skill."""
+        required = [link.skill.name for link in job.required_skills if link.required]
+        matched, related, _, _ = taxonomy.compare(cls.resume_skill_names(candidate), required)
+        return bool(matched or related)
+
     def calculate(self, candidate: Candidate, job: Job) -> MatchResult:
         if not self.has_analyzed_resume(candidate):
             raise HTTPException(status_code=409, detail="Upload a valid resume with identifiable job skills before calculating job matches")
-        candidate_names = {link.skill.name.casefold() for link in candidate.skills if link.source == "resume"}
-        required_links = [link for link in job.required_skills if link.required]
-        required_names = [link.skill.name for link in required_links]
-        matched = [name for name in required_names if name.casefold() in candidate_names]
-        if not matched:
+        candidate_names = self.resume_skill_names(candidate)
+        required_names = [link.skill.name for link in job.required_skills if link.required]
+        matched, related, missing, credit = taxonomy.compare(candidate_names, required_names)
+        if not matched and not related:
             raise HTTPException(status_code=409, detail="This resume has no matching required skills for the selected job")
-        missing = [name for name in required_names if name.casefold() not in candidate_names]
-        skill_score = round(100 * len(matched) / len(required_names)) if required_names else 0
-        if candidate.years_experience >= job.experience_min:
-            experience_score = 100
-        elif job.experience_min <= 0:
+        skill_score = round(100 * credit)
+        if candidate.years_experience >= job.experience_min or job.experience_min <= 0:
             experience_score = 100
         else:
             experience_score = max(0, round(100 * candidate.years_experience / job.experience_min))
-        technology_terms = ("react", "angular", "node", "python", "java", "azure", "aws", ".net", "sql", "docker", "kubernetes", "typescript")
-        tech_required = [name for name in required_names if any(term in name.casefold() for term in technology_terms)]
-        tech_score = round(100 * sum(name.casefold() in candidate_names for name in tech_required) / len(tech_required)) if tech_required else skill_score
-        role = (candidate.desired_role or "").casefold()
-        role_score = 100 if not role or role in job.title.casefold() or role in job.category.casefold() else 50
-        education_score = 100 if not job.education_required else (100 if candidate.highest_education and candidate.highest_education.casefold() == job.education_required.casefold() else 0)
+        tech_required = [name for name in required_names if taxonomy.is_technical(name)]
+        if tech_required:
+            _, _, _, tech_credit = taxonomy.compare(candidate_names, tech_required)
+            tech_score = round(100 * tech_credit)
+        else:
+            tech_score = skill_score
+        role_score = round(100 * taxonomy.role_similarity(candidate.desired_role, job.title, job.category))
+        if not job.education_required:
+            education_score = 100
+        else:
+            needed = taxonomy.education_level(job.education_required)
+            held = taxonomy.education_level(candidate.highest_education)
+            education_score = 100 if needed and held >= needed else (100 if not needed and candidate.highest_education
+                                                                     and candidate.highest_education.casefold() == job.education_required.casefold() else 0)
         detail = {"required_skills": float(skill_score), "experience": float(experience_score), "technical_stack": float(tech_score), "domain_role": float(role_score), "education": float(education_score)}
         weights = {"required_skills": settings.match_weight_required_skills,
                    "experience": settings.match_weight_experience,
@@ -92,14 +110,16 @@ class MatchingService:
                    "education": settings.match_weight_education}
         weight_total = sum(weights.values()) or 1
         total = round(sum(detail[key] * weight for key, weight in weights.items()) / weight_total)
+        values = {"score": total, "skill_match": skill_score, "experience_match": experience_score, "technology_match": tech_score,
+                  "matched_skills": matched, "related_skills": related, "missing_skills": missing, "score_details": detail}
         result = self.matches.by_candidate_job(candidate.id, job.id)
         if result is None:
-            result = MatchResult(candidate_id=candidate.id, job_id=job.id, score=total, skill_match=skill_score, experience_match=experience_score, technology_match=tech_score, matched_skills=matched, missing_skills=missing, score_details=detail)
+            result = MatchResult(candidate_id=candidate.id, job_id=job.id, **values)
             self.matches.save(result)
         else:
-            result.score = total; result.skill_match = skill_score; result.experience_match = experience_score
-            result.technology_match = tech_score; result.matched_skills = matched; result.missing_skills = missing
-            result.score_details = detail; result.calculated_at = datetime.now(timezone.utc)
+            for key, value in values.items():
+                setattr(result, key, value)
+            result.calculated_at = datetime.now(timezone.utc)
         return result
 
 
@@ -172,9 +192,8 @@ class JobService:
 
     def output(self, job: Job, candidate: Candidate | None = None) -> dict:
         required = [link.skill.name for link in job.required_skills]
-        candidate_names = {link.skill.name.casefold() for link in candidate.skills if link.source == "resume"} if candidate else set()
-        has_job_skill_match = any(link.required and link.skill.name.casefold() in candidate_names for link in job.required_skills)
-        result = self.matching.calculate(candidate, job) if candidate and self.matching.has_analyzed_resume(candidate) and has_job_skill_match else None
+        result = (self.matching.calculate(candidate, job)
+                  if candidate and self.matching.has_analyzed_resume(candidate) and self.matching.shares_skills(candidate, job) else None)
         if result:
             self.db.flush()
         return {"job_id": job.id, "title": job.title,
@@ -182,6 +201,7 @@ class JobService:
                 "employment_type": job.employment_type, "posted_at": job.posted_at, "required_skills": required,
                 "description": job.description, "match_score": result.score if result else None,
                 "can_apply": bool(result and result.score > 60), "matched_skills": result.matched_skills if result else [],
+                "related_skills": (result.related_skills or []) if result else [],
                 "missing_skills": result.missing_skills if result else required,
                 "skill_match": result.skill_match if result else None, "experience_match": result.experience_match if result else None,
                 "technology_match": result.technology_match if result else None}
@@ -208,7 +228,8 @@ class JobService:
         result = self.matching.calculate(candidate, job)
         self.db.commit()
         return {"job_id": job.id, "match_score": result.score, "can_apply": result.score > 60,
-                "matched_skills": result.matched_skills, "missing_skills": result.missing_skills,
+                "matched_skills": result.matched_skills, "related_skills": result.related_skills or [],
+                "missing_skills": result.missing_skills,
                 "skill_match": result.skill_match, "experience_match": result.experience_match,
                 "technology_match": result.technology_match, "score_details": result.score_details}
 
@@ -409,6 +430,8 @@ class StaffService:
             applications = self.db.scalars(select(Application).where(Application.candidate_id == candidate.id).options(selectinload(Application.history))).all()
             output.append({"id": candidate.id, "user_id": candidate.user_id, "name": candidate.full_name, "email": candidate.user.email,
                            "experience": candidate.years_experience, "skills": [link.skill.name for link in candidate.skills],
+                           "department": candidate.user.department, "employee_number": candidate.user.employee_number,
+                           "is_active": candidate.user.is_active,
                            "resume": ({"filename": latest.original_filename, "status": latest.status, "extracted_text": latest.extracted_text} if latest else None),
                            "applications": [{"application_id": item.id, "job_id": item.job_id, "job_title": (self.db.get(Job, item.job_id).title if self.db.get(Job, item.job_id) else "Removed job"),
                                              "status": item.status, "match_score": item.match_score, "created_at": item.created_at} for item in applications]})
@@ -567,8 +590,7 @@ class ResumeService:
             candidate = db.get(Candidate, resume.candidate_id)
             available = db.scalars(select(Skill)).all()
             normalized_text = text.casefold()
-            found = {skill.name.casefold(): skill for skill in available
-                     if re.search(r"(?<![a-z0-9+#.])" + re.escape(skill.name.casefold()) + r"(?![a-z0-9+#.])", normalized_text)}
+            found = {skill.name.casefold(): skill for skill in available if taxonomy.text_mentions(text, skill.name)}
             resume_sections = set(re.findall(r"\b(?:experience|education|employment|skills|projects|professional summary|work history|qualifications)\b", normalized_text))
             explicit_resume_heading = re.search(r"\b(?:resume|curriculum vitae|work experience|employment history|professional summary|professional experience|career objective)\b", normalized_text)
             has_contact = re.search(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[\d() .-]{7,}\d)", normalized_text)
@@ -591,6 +613,10 @@ class ResumeService:
             experience = re.search(r"(\d+(?:\.\d+)?)\s*\+?\s+years?", text, re.IGNORECASE)
             if experience:
                 candidate.years_experience = float(experience.group(1))
+            education = next((label for label, level, _ in taxonomy.EDUCATION_LEVELS
+                              if taxonomy.education_level(text[:20000]) == level), None)
+            if education:
+                candidate.highest_education = education.title()
             resume.status = "completed"
             db.commit()
         except Exception:
