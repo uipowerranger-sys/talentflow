@@ -20,7 +20,7 @@ Master of Science in Computer Science
 
 
 def test_resume_extraction_recognises_aliases_and_education(db, monkeypatch, tmp_path):
-    for name in ["Node.js", "Go", "Kubernetes", "PostgreSQL", "Java", "REST API"]:
+    for name in ["Node.js", "Go", "Kubernetes", "PostgreSQL", "Java", "REST API", "SQL", "Docker"]:
         db.add(Skill(name=name))
     user = make_user(db, "ana@example.com")
     candidate = db.query(Candidate).filter_by(user_id=user.id).one()
@@ -44,6 +44,8 @@ def test_resume_extraction_recognises_aliases_and_education(db, monkeypatch, tmp
     db.expire_all()
     candidate = db.query(Candidate).filter_by(user_id=user.id).one()
     assert db.get(Resume, resume.id).status == "completed"
-    assert {link.skill.name for link in candidate.skills} == {"Node.js", "Go", "Kubernetes", "PostgreSQL", "REST API"}
+    assert {link.skill.name for link in candidate.skills if link.source == "resume"} == {"Node.js", "Go", "Kubernetes", "PostgreSQL", "REST API"}
+    # Implied by the explicit skills (PostgreSQL -> SQL, Kubernetes -> Docker) and stored as inferred.
+    assert {link.skill.name for link in candidate.skills if link.source == "inferred"} == {"SQL", "Docker"}
     assert candidate.years_experience == 6
     assert candidate.highest_education == "Master"

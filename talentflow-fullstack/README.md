@@ -5,8 +5,8 @@ TalentFlow is a role-based internal employee experience application. React/Vite 
 ## Roles and first sign-in
 
 - **Admin:** created once from `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD`; admins can create HR accounts.
-- **HR:** provisioned by an admin; HR users can manage job categories and skills through separate API-backed catalogs, choose them from dropdowns when publishing, edit, and close their jobs, review employee profiles/resume text/applications, mark an applicant selected, and reply to employee messages. Selecting an applicant closes the related job so employees no longer see it.
-- **Employee:** self-registers and gets employee access; employees can search jobs, upload, replace, or delete a resume, see profile match scores, save jobs, apply when eligible, and message HR.
+- **HR:** provisioned by an admin; HR users can manage job categories and skills through separate API-backed catalogs, choose them from dropdowns when publishing, edit, and close their jobs, review employee profiles/resume text/applications, move applicants through the hiring pipeline, and reply to employee messages.
+- **Employee:** self-registers and gets employee access; employees can search jobs, upload, replace, or delete a resume, see profile match scores, save jobs, apply when eligible, track and withdraw applications, plan their career, find mentors, and message HR.
 
 The API enforces these roles independently of frontend navigation. Do not register HR/admin accounts through the employee registration page.
 
@@ -15,10 +15,42 @@ The API enforces these roles independently of frontend navigation. Do not regist
 Resume skills are matched to job skills through a skill taxonomy (`backend/app/skills_taxonomy.py`):
 
 - **Aliases count as the same skill:** "JS" = "JavaScript", "ReactJS" = "React", "k8s" = "Kubernetes", "Postgres" = "PostgreSQL".
+- **Implied skills count in full:** Django implies Python, Next.js implies React, EKS implies AWS and Kubernetes.
 - **Related skills earn half credit:** MySQL experience counts toward a PostgreSQL requirement, Vue toward React, AWS toward Azure. Employees see these as "Related experience".
 - Education is compared by level (a master's meets a bachelor's requirement), and the role score compares the words in the employee's desired role with the job title.
 
-Extend the `ALIASES` and `RELATED` tables to fit your organization's vocabulary.
+Extend the `ALIASES`, `IMPLIES` and `RELATED` tables to fit your organization's vocabulary.
+
+### AI skill inference (optional)
+
+Set `AI_SKILL_INFERENCE=true` and `ANTHROPIC_API_KEY` to have Claude read each resume and infer skills from the work described, not only skills listed by name. For example, "built the CI pipeline in GitHub Actions" counts toward a CI/CD requirement. Inferred skills are stored separately from listed skills and are shown as inferred.
+
+- It is off by default. When on, resume text is sent to the Anthropic API.
+- `AI_MODEL` (default `claude-opus-5-5`) and `AI_EFFORT` (default `low`) control the model and its effort.
+- If the API is unavailable or declines a request, TalentFlow falls back to the rule-based extraction, so resume analysis never fails because of it.
+
+## Hiring workflow
+
+Applications move through **Applied → Shortlisted → Interview → Selected**, or **Not selected** at any stage. HR manages them on the **Pipeline** board and can add a note for the employee at each step, such as an interview time.
+
+- Selecting an applicant closes the job and marks the other open applications as not selected.
+- Employees see every application's stage and history under **My applications**, and can withdraw one that is still open.
+- Closing or deleting a job closes its open applications.
+
+## Notifications
+
+Employees and HR get in-app notifications (the bell in the header) for new applications, every stage change and new messages.
+
+- **Email:** set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` and `SMTP_STARTTLS`. Email is sent through the Redis worker, or directly if Redis is unavailable.
+- **Slack or Microsoft Teams:** set `HR_ALERT_WEBHOOK_URL` to an incoming-webhook URL to alert HR about new applications and messages.
+
+## Career growth
+
+**My growth** shows each employee:
+
+- **Career paths:** open roles ranked by how close their skills are. A role is "Ready now" when they meet most requirements and have the experience, and "Next step" when they are part of the way there.
+- **Skills to learn:** the missing skills that would open the most roles, with courses from HR's learning library. HR adds courses under **Learning library**. If a skill has no course, `LEARNING_SEARCH_URL` (for example `https://www.linkedin.com/learning/search?keywords={skill}`) supplies a search link.
+- **Mentors:** colleagues who hold that skill and have opted in as mentors. Employees can ask for mentoring, and the mentor accepts or declines; both are notified.
 
 ## Single sign-on (company accounts)
 
@@ -32,20 +64,48 @@ To require company sign-in, set `EMPLOYEE_SELF_REGISTRATION=false`.
 
 ## HR-system employee sync
 
-- **CSV import:** Admins upload a CSV export from Workday, BambooHR, SAP SuccessFactors or a spreadsheet in the admin console. Columns: `email` (required), `full_name`, `employee_id`, `department`, `years_experience`, `highest_education`, `status`. Common header names such as "Work Email" and "Employee ID" are recognized.
+### Built-in connectors
+
+Set `HRIS_PROVIDER` and the provider's settings, then run a sync from **Admin → HR-system connection** or on a schedule:
+
+| Provider | `HRIS_PROVIDER` | Settings |
+|---|---|---|
+| BambooHR | `bamboohr` | `BAMBOOHR_SUBDOMAIN`, `BAMBOOHR_API_KEY` |
+| Workday | `workday` | `WORKDAY_REPORT_URL` (a RaaS custom report in JSON format), `WORKDAY_USERNAME`, `WORKDAY_PASSWORD` |
+| SAP SuccessFactors | `successfactors` | `SUCCESSFACTORS_BASE_URL` (OData API host), `SUCCESSFACTORS_USERNAME` (`user@companyId`), `SUCCESSFACTORS_PASSWORD` |
+
+For a scheduled sync, run this from `backend/`, for example nightly from cron or a Render cron job:
+
+```bash
+python -m scripts.sync_hris
+```
+
+Set `HRIS_DEACTIVATE_MISSING=true` to deactivate employees who were imported from the HR system and no longer appear in it. Employees who registered themselves are never deactivated this way.
+
+### CSV import and push
+
+- **CSV import:** Admins upload a CSV export from any HR system or a spreadsheet in the admin console. Columns: `email` (required), `full_name`, `employee_id`, `department`, `years_experience`, `highest_education`, `status`. Common header names such as "Work Email" and "Employee ID" are recognized.
 - **Automatic push:** Set `HRIS_SYNC_TOKEN`, then have your HR system or a scheduled script send `POST /api/integrations/hris/employees` with the header `X-Api-Key: <token>` and a body of `{"employees": [{"email": "...", "full_name": "...", "status": "active"}]}`.
 
-Each record creates or updates an employee. Records with an inactive or terminated status deactivate the account, so that person can no longer sign in. HR and admin accounts are never changed by a sync.
+Each record creates or updates an employee. Records with an inactive or terminated status deactivate the account, so that person can no longer sign in. HR and admin accounts are never changed by a sync. Every sync is listed under **Recent syncs** with its counts and any errors.
 
-## HR insights
+## HR insights and reports
 
-The HR workspace opens with **Talent insights**:
+The HR workspace opens with **Talent insights**. Filter by date range and department:
 
-- Open and closed roles, applications awaiting review, internal moves, and time to fill.
-- Average applicant match and employee participation.
-- Skill gaps: how many employees hold each skill your open roles need.
-- Applications per open role.
-- The most common workforce skills and headcount by department.
+- Open and closed roles, applications awaiting review, internal moves, time to fill, average applicant match and employee participation.
+- **Trends:** applications, internal moves and roles posted for each of the last 12 months.
+- **Hiring funnel:** how many applications reached each stage.
+- Skill gaps for open roles, applications per open role, the most common workforce skills and headcount by department.
+
+**Exports:** download Applications, Employees, Skill gaps and Monthly trends as CSV files, filtered the same way, from the insights panel or `GET /api/hr/reports/{applications|employees|skill-gaps|trends}.csv`.
+
+## Reliability
+
+- `GET /health` reports that the API is up; `GET /health/ready` also checks the database and Redis and returns 503 if either is down. Docker Compose uses it as the API health check.
+- Every response carries an `X-Request-ID` header, which also appears in the API log for that request.
+- Sign-in is rate limited per IP address and per account, and registration per IP address. Limits are shared through Redis, with an in-process fallback.
+- GitHub Actions (`.github/workflows/ci.yml`) runs the migrations against PostgreSQL, checks that they match the models, runs the backend tests and builds the frontend on every push and pull request.
 
 ## Tests
 

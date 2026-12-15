@@ -54,7 +54,12 @@ class JobUpdateRequest(JobCreateRequest):
 
 
 class ApplicationDecisionRequest(BaseModel):
-    status: str = Field(pattern="^SELECTED$")
+    status: str = Field(pattern="^(SHORTLISTED|INTERVIEW|SELECTED|REJECTED)$")
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class NotificationReadRequest(BaseModel):
+    ids: list[int] | None = None
 
 
 class LookupCreateRequest(BaseModel):
@@ -175,3 +180,26 @@ class HrisEmployee(BaseModel):
 
 class HrisSyncRequest(BaseModel):
     employees: list[HrisEmployee] = Field(max_length=20000)
+
+
+class MentorProfileRequest(BaseModel):
+    is_mentor: bool
+    bio: str | None = Field(default=None, max_length=1000)
+
+
+class MentorshipCreateRequest(BaseModel):
+    mentor_id: int
+    skill: str = Field(min_length=1, max_length=100)
+    message: str = Field(default="", max_length=2000)
+
+
+class MentorshipRespondRequest(BaseModel):
+    accept: bool
+
+
+class LearningResourceCreate(BaseModel):
+    skill: str = Field(min_length=1, max_length=100)
+    title: str = Field(min_length=2, max_length=200)
+    url: str = Field(pattern=r"^https?://", max_length=500)
+    provider: str | None = Field(default=None, max_length=120)
+    duration_hours: float | None = Field(default=None, ge=0, le=1000)

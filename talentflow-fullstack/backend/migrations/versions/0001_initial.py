@@ -12,9 +12,12 @@ depends_on = None
 
 def _initial_metadata() -> MetaData:
     metadata = MetaData()
-    later_tables = {"saved_jobs", "message_threads", "messages", "job_categories"}
+    later_tables = {"saved_jobs", "message_threads", "messages", "job_categories", "notifications", "learning_resources", "mentorship_requests", "hris_sync_runs"}
     later_columns = {"users": {"full_name", "sso_subject", "employee_number", "department"}, "jobs": {"created_by_user_id"},
-                     "candidate_skills": {"source"}, "match_results": {"related_skills"}}
+                     "candidate_skills": {"source"}, "match_results": {"related_skills"},
+                     "candidates": {"is_mentor", "mentor_bio"}, "applications": {"hr_note", "updated_at"},
+                     "application_status_history": {"note", "changed_by_user_id"}}
+    later_indexes = {("applications", "status"), ("applications", "created_at")}
     for table in Base.metadata.sorted_tables:
         if table.name in later_tables:
             continue
@@ -24,6 +27,8 @@ def _initial_metadata() -> MetaData:
             if column.name in excluded:
                 continue
             copy = column._copy()
+            if (table.name, column.name) in later_indexes:
+                copy.index = None
             if not copy.foreign_keys:
                 for key in column.foreign_keys:
                     copy.append_foreign_key(ForeignKey(key.target_fullname, ondelete=key.ondelete, name=key.name))

@@ -24,6 +24,8 @@ def test_register_and_login(client):
     assert me["role"] == "employee"
 
 
-def test_auth_options_report_sso_disabled_by_default(client):
+def test_auth_options_report_sso_disabled_without_configuration(client, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "oidc_issuer", "")
     assert client.get("/api/auth/options").json()["sso_enabled"] is False
     assert client.get("/api/auth/sso/login", follow_redirects=False).status_code == 404

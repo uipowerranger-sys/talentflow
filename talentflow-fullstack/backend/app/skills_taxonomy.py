@@ -139,6 +139,57 @@ RELATED: dict[str, set[str]] = {
     "product management": {"project management"},
 }
 
+# canonical key -> skills that someone with this skill almost certainly has too.
+# Used to infer skills a resume implies without naming them ("Next.js" implies React and JavaScript).
+IMPLIES: dict[str, set[str]] = {
+    "typescript": {"javascript"},
+    "react": {"javascript", "html", "css"},
+    "react native": {"react", "javascript"},
+    "next.js": {"react", "javascript"},
+    "vue": {"javascript", "html", "css"},
+    "angular": {"typescript", "javascript", "html", "css"},
+    "node.js": {"javascript"},
+    "express": {"node.js", "javascript", "rest api"},
+    "django": {"python", "sql"},
+    "flask": {"python"},
+    "fastapi": {"python", "rest api"},
+    "pandas": {"python"},
+    "tensorflow": {"python", "machine learning"},
+    "pytorch": {"python", "machine learning"},
+    "deep learning": {"machine learning"},
+    "spring boot": {"java", "rest api"},
+    "kotlin": {"java"},
+    ".net": {"c#"},
+    "laravel": {"php"},
+    "ruby on rails": {"ruby"},
+    "postgresql": {"sql"},
+    "mysql": {"sql"},
+    "sql server": {"sql"},
+    "oracle database": {"sql"},
+    "kubernetes": {"docker"},
+    "github actions": {"ci/cd", "git"},
+    "jenkins": {"ci/cd"},
+    "azure devops": {"ci/cd", "git"},
+    "power bi": {"data analysis"},
+    "tableau": {"data analysis"},
+    "sass": {"css"},
+    "tailwind css": {"css"},
+    "microservices": {"rest api"},
+}
+
+
+def expand(names: Iterable[str]) -> set[str]:
+    """Canonical keys for the given skills plus everything they imply (transitively)."""
+    keys = {canonical(name) for name in names}
+    pending = list(keys)
+    while pending:
+        for implied in IMPLIES.get(pending.pop(), set()):
+            if implied not in keys:
+                keys.add(implied)
+                pending.append(implied)
+    return keys
+
+
 # Canonical keys that describe a technical stack (languages, frameworks, platforms, tools).
 NON_TECHNICAL = {"agile", "project management", "product management", "communication", "leadership", "ui/ux design", "data analysis", "excel"}
 
@@ -199,7 +250,7 @@ def compare(candidate_skills: Iterable[str], required_skills: Iterable[str]) -> 
     Returns (matched, related, missing, credit) where matched/related/missing hold the job's
     skill names, related ones earn partial credit, and credit is the earned share in 0..1.
     """
-    held = {canonical(skill) for skill in candidate_skills}
+    held = expand(candidate_skills)
     matched: list[str] = []
     related: list[str] = []
     missing: list[str] = []

@@ -1,10 +1,15 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../../lib/api';
+import { api, apiBase } from '../../lib/api';
 
+type Trend = { month: string; applications: number; internal_moves: number; jobs_posted: number };
 type Insights = {
+  filters: { start: string | null; end: string | null; department: string | null; departments: string[] };
+  funnel: { status: string; label: string; count: number; percent: number }[];
+  trends: Trend[];
   summary: { open_jobs: number; closed_jobs: number; active_employees: number; employees_with_resume: number; applications: number;
     applications_pending: number; internal_moves: number; average_days_to_fill: number | null; median_days_to_fill: number | null;
-    average_applicant_match: number | null; employee_participation_percent: number; internal_mobility_percent: number };
+    average_applicant_match: number | null; employee_participation_percent: number; internal_mobility_percent: number; mentors: number };
   applications_by_status: Record<string, number>;
   applications_per_open_job: { job_id: number; title: string; applications: number; days_open: number }[];
   skill_gaps: { skill: string; open_jobs: number; employees_with_skill: number; coverage_percent: number }[];
@@ -25,10 +30,45 @@ function BarList({ rows, max, unit, empty }: { rows: { label: string; value: num
   </tr>)}</tbody></table>;
 }
 
+function monthLabel(key: string) { const [year, month] = key.split('-').map(Number); return new Date(year, month - 1, 1).toLocaleDateString(undefined, { month: 'short' }); }
+
+function TrendColumns({ title, series, field }: { title: string; series: Trend[]; field: keyof Omit<Trend, 'month'> }) {
+  const max = Math.max(1, ...series.map((item) => item[field]));
+  const total = series.reduce((sum, item) => sum + item[field], 0);
+  return <figure className="trend"><figcaption><span>{title}</span><strong>{total}</strong><small>last 12 months</small></figcaption>
+    <div className="trend-plot" role="img" aria-label={`${title} per month: ${series.map((item) => `${monthLabel(item.month)} ${item[field]}`).join(', ')}`}>
+      {series.map((item) => <div className="trend-col" key={item.month} tabIndex={0}>
+        <span className="trend-tip">{monthLabel(item.month)} {item.month.slice(0, 4)}: <b>{item[field]}</b></span>
+        <span className="trend-bar" style={{ height: `${item[field] ? Math.max(4, (100 * item[field]) / max) : 0}%` }} />
+      </div>)}
+    </div>
+    <div className="trend-axis"><span>{monthLabel(series[0]?.month || '2000-01')}</span><span>{monthLabel(series[series.length - 1]?.month || '2000-01')}</span></div>
+  </figure>;
+}
+
+async function download(report: string, query: string) {
+  const token = sessionStorage.getItem('talentflow-token');
+  const response = await fetch(`${apiBase}/hr/reports/${report}.csv${query}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!response.ok) throw new Error(`Export failed (${response.status})`);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url; link.download = `talentflow-${report}.csv`; link.click();
+  URL.revokeObjectURL(url);
+}
+
 const days = (value: number | null) => value === null ? '—' : `${value} d`;
 
 export function InsightsPanel() {
-  const { data, isLoading, error } = useQuery({ queryKey: ['hr-insights'], queryFn: () => api<Insights>('/hr/insights'), refetchInterval: 30000 });
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
+  const [department, setDepartment] = useState('');
+  const [exportError, setExportError] = useState('');
+  const params = new URLSearchParams();
+  if (start) params.set('start', start);
+  if (end) params.set('end', end);
+  if (department) params.set('department', department);
+  const query = params.toString() ? `?${params}` : '';
+  const { data, isLoading, error } = useQuery({ queryKey: ['hr-insights', query], queryFn: () => api<Insights>(`/hr/insights${query}`), refetchInterval: 30000, placeholderData: (previous) => previous });
   if (isLoading) return <section className="staff-panel insights-panel"><p>Loading insights…</p></section>;
   if (error || !data) return <section className="staff-panel insights-panel"><p role="alert">{error instanceof Error ? error.message : 'Insights are unavailable.'}</p></section>;
   const s = data.summary;
@@ -36,8 +76,17 @@ export function InsightsPanel() {
   const maxSkill = Math.max(0, ...data.top_workforce_skills.map((item) => item.employees));
   const maxDept = Math.max(0, ...data.employees_by_department.map((item) => item.employees));
   return <section className="staff-panel insights-panel" id="hr-insights">
-    <h2>Talent insights</h2>
-    <p>How internal hiring is going and where the workforce has skill gaps. Updates every 30 seconds.</p>
+    <div className="panel-head"><div><h2>Talent insights</h2>
+    <p>How internal hiring is going and where the workforce has skill gaps. Updates every 30 seconds.</p></div>
+      <div className="filter-row">
+        <label>From<input type="date" value={start} max={end || undefined} onChange={(event) => setStart(event.target.value)} /></label>
+        <label>To<input type="date" value={end} min={start || undefined} onChange={(event) => setEnd(event.target.value)} /></label>
+        <label>Department<select value={department} onChange={(event) => setDepartment(event.target.value)}><option value="">All departments</option>{data.filters.departments.map((name) => <option key={name}>{name}</option>)}</select></label>
+        {(start || end || department) && <button type="button" className="button secondary" onClick={() => { setStart(''); setEnd(''); setDepartment(''); }}>Clear</button>}
+      </div></div>
+    <div className="export-row"><span>Export CSV:</span>{[['applications', 'Applications'], ['employees', 'Employees & skills'], ['skill-gaps', 'Skill gaps'], ['trends', 'Monthly trends']].map(([report, label]) =>
+      <button key={report} type="button" className="text-link" onClick={() => { setExportError(''); download(report, query).catch((failure: unknown) => setExportError(failure instanceof Error ? failure.message : 'Export failed')); }}>{label}</button>)}
+      {exportError && <span role="alert" className="export-error">{exportError}</span>}</div>
     <div className="stat-grid">
       <Stat label="Open roles" value={String(s.open_jobs)} note={`${s.closed_jobs} closed`} />
       <Stat label="Applications" value={String(s.applications)} note={`${s.applications_pending} awaiting review`} />
@@ -46,7 +95,17 @@ export function InsightsPanel() {
       <Stat label="Average applicant match" value={s.average_applicant_match === null ? '—' : `${s.average_applicant_match}%`} />
       <Stat label="Employees taking part" value={`${s.employee_participation_percent}%`} note={`${s.employees_with_resume} of ${s.active_employees} have an analysed resume`} />
     </div>
+    <div className="trend-grid">
+      <TrendColumns title="Applications" series={data.trends} field="applications" />
+      <TrendColumns title="Internal moves" series={data.trends} field="internal_moves" />
+      <TrendColumns title="Roles posted" series={data.trends} field="jobs_posted" />
+    </div>
     <div className="insights-grid">
+      <div>
+        <h3>Hiring funnel</h3>
+        <p className="muted-note">How many applications in the selected period reached each stage.</p>
+        <BarList rows={data.funnel.map((step) => ({ label: step.label, value: step.count, detail: `${step.count} applications reached ${step.label} (${step.percent}% of applied)` }))} max={Math.max(0, ...data.funnel.map((step) => step.count))} empty="No applications in this period." />
+      </div>
       <div>
         <h3>Skill gaps for open roles</h3>
         <p className="muted-note">Share of employees with an analysed resume who hold each skill your open roles need. Lowest coverage first.</p>

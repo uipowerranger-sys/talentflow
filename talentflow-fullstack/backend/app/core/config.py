@@ -37,6 +37,34 @@ class Settings(BaseSettings):
     employee_self_registration: bool = True
     # Shared secret for HR-system (HRIS) employee sync; leave empty to disable the endpoint.
     hris_sync_token: str = ""
+    # Ready-made HR-system connector: bamboohr, workday, or successfactors (leave empty for none).
+    hris_provider: str = ""
+    hris_deactivate_missing: bool = False
+    bamboohr_subdomain: str = ""
+    bamboohr_api_key: str = ""
+    workday_report_url: str = ""
+    workday_username: str = ""
+    workday_password: str = ""
+    successfactors_base_url: str = ""
+    successfactors_username: str = ""
+    successfactors_password: str = ""
+    # Email notifications (optional). Leave SMTP_HOST empty to keep notifications in-app only.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = True
+    # Optional Slack or Microsoft Teams incoming-webhook URL for HR alerts (new applications, messages).
+    hr_alert_webhook_url: str = ""
+    # Optional learning-platform search link used when HR has not added a course for a skill,
+    # e.g. https://www.linkedin.com/learning/search?keywords={skill}
+    learning_search_url: str = ""
+    # Optional AI skill inference from resume work history (sends resume text to the Anthropic API).
+    # Credentials come from ANTHROPIC_API_KEY.
+    ai_skill_inference: bool = False
+    ai_model: str = "claude-opus-5-5"
+    ai_effort: str = "low"
 
     @property
     def sso_enabled(self) -> bool:
