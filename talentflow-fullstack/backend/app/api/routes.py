@@ -1,31 +1,35 @@
 import secrets
+from datetime import date, datetime, timezone
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Cookie, File, Header, HTTPException, Query, UploadFile, status
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Cookie, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import RedirectResponse, Response
 from redis import Redis
 from rq import Queue
 
 from app.api.dependencies import AdminUser, CurrentUser, DbSession, EmployeeUser, HrUser
 from app.core.config import settings
 from app.schemas import ApplicationDecisionRequest, ApplicationOut, CandidateSkillCreate, CandidateSkillUpdate, CreateHrRequest, JobCreateRequest, JobUpdateRequest, LoginRequest, LookupCreateRequest, LookupUpdateRequest, MessageCreateRequest, MessageReplyRequest, RegisterRequest, ResumeStatusOut, TokenResponse
-from app import hris, insights, sso
-from app.schemas import HrisSyncRequest
+from app import connectors, growth, ratelimit, hris, insights, notifications, sso, workflow
+from app.schemas import HrisSyncRequest, LearningResourceCreate, MentorProfileRequest, MentorshipCreateRequest, MentorshipRespondRequest, NotificationReadRequest
 from app.services import ApplicationService, AuthService, CandidateService, JobService, ResumeService, SavedJobService, StaffService
 
 router = APIRouter()
 
 
 @router.post("/auth/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, db: DbSession) -> dict[str, str]:
+def register(payload: RegisterRequest, db: DbSession, request: Request) -> dict[str, str]:
+    ratelimit.check("register", ratelimit.client_ip(request), limit=20, window_seconds=3600)
     if not settings.employee_self_registration:
         raise HTTPException(status_code=403, detail="Self-registration is turned off. Sign in with your company account.")
     return AuthService(db).register(payload.email, payload.password, payload.full_name)
 
 
 @router.post("/auth/login", response_model=TokenResponse)
-def login(payload: LoginRequest, db: DbSession) -> dict[str, str]:
+def login(payload: LoginRequest, db: DbSession, request: Request) -> dict[str, str]:
+    ratelimit.check("login-ip", ratelimit.client_ip(request), limit=50, window_seconds=900)
+    ratelimit.check("login-account", payload.email.lower(), limit=10, window_seconds=900)
     return AuthService(db).login(payload.email, payload.password)
 
 
@@ -81,7 +85,9 @@ async def import_employees(admin: AdminUser, db: DbSession, file: Annotated[Uplo
         records = hris.parse_csv(content)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
-    return hris.sync_employees(db, records)
+    summary = hris.sync_employees(db, records)
+    connectors.record_run(db, "csv", summary)
+    return summary
 
 
 @router.post("/integrations/hris/employees")
@@ -90,12 +96,35 @@ def hris_sync(payload: HrisSyncRequest, db: DbSession, x_api_key: Annotated[str 
         raise HTTPException(status_code=404, detail="HR system sync is not configured")
     if not x_api_key or not secrets.compare_digest(x_api_key, settings.hris_sync_token):
         raise HTTPException(status_code=401, detail="Invalid sync key")
-    return hris.sync_employees(db, [record.model_dump() for record in payload.employees])
+    summary = hris.sync_employees(db, [record.model_dump() for record in payload.employees])
+    connectors.record_run(db, "push", summary)
+    return summary
+
+
+@router.get("/admin/integrations")
+def integrations_status(admin: AdminUser, db: DbSession) -> dict:
+    return connectors.status(db)
+
+
+@router.post("/admin/integrations/sync")
+def integrations_sync(admin: AdminUser, db: DbSession) -> dict:
+    return connectors.run_sync(db)
 
 
 @router.get("/hr/insights")
-def hr_insights(user: HrUser, db: DbSession) -> dict:
-    return insights.hr_insights(db)
+def hr_insights(user: HrUser, db: DbSession, start: date | None = None, end: date | None = None, department: str | None = None) -> dict:
+    return insights.hr_insights(db, start, end, department)
+
+
+@router.get("/hr/reports/{report}.csv")
+def hr_report(report: str, user: HrUser, db: DbSession, start: date | None = None, end: date | None = None,
+              department: str | None = None) -> Response:
+    if report not in insights.REPORTS:
+        raise HTTPException(status_code=404, detail="Report not found")
+    content = insights.export(db, report, start, end, department)
+    filename = f"talentflow-{report}-{datetime.now(timezone.utc):%Y%m%d}.csv"
+    return Response(content="\ufeff" + content, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.get("/jobs")
@@ -282,7 +311,32 @@ def delete_job(job_id: int, user: HrUser, db: DbSession) -> dict:
 
 @router.put("/hr/applications/{application_id}/status")
 def update_application_status(application_id: int, payload: ApplicationDecisionRequest, user: HrUser, db: DbSession) -> dict:
-    return StaffService(db).select_employee(user, application_id)
+    return workflow.change_status(db, user, application_id, payload.status, payload.note)
+
+
+@router.get("/hr/applications")
+def hr_applications(user: HrUser, db: DbSession, job_id: int | None = None) -> dict:
+    return workflow.hr_pipeline(db, user, job_id)
+
+
+@router.get("/applications/me")
+def my_applications(user: EmployeeUser, db: DbSession) -> dict:
+    return {"applications": workflow.employee_applications(db, CandidateService(db).get(user))}
+
+
+@router.post("/applications/{application_id}/withdraw")
+def withdraw_application(application_id: int, user: EmployeeUser, db: DbSession) -> dict:
+    return workflow.withdraw(db, CandidateService(db).get(user), application_id)
+
+
+@router.get("/notifications")
+def list_notifications(user: CurrentUser, db: DbSession) -> dict:
+    return notifications.list_for(db, user)
+
+
+@router.post("/notifications/read", status_code=status.HTTP_204_NO_CONTENT)
+def read_notifications(payload: NotificationReadRequest, user: CurrentUser, db: DbSession) -> None:
+    notifications.mark_read(db, user, payload.ids)
 
 
 @router.get("/hr/employees")
@@ -298,3 +352,43 @@ def hr_messages(user: HrUser, db: DbSession) -> dict:
 @router.post("/hr/messages/{thread_id}/reply")
 def hr_reply(thread_id: int, payload: MessageReplyRequest, user: HrUser, db: DbSession) -> dict:
     return StaffService(db).reply(user, thread_id, payload.body)
+
+
+@router.get("/growth/me")
+def my_growth(user: EmployeeUser, db: DbSession) -> dict:
+    return growth.growth_plan(db, CandidateService(db).get(user))
+
+
+@router.put("/growth/me/mentor")
+def update_mentor_profile(payload: MentorProfileRequest, user: EmployeeUser, db: DbSession) -> dict:
+    return growth.update_mentor_profile(db, CandidateService(db).get(user), payload.is_mentor, payload.bio)
+
+
+@router.get("/mentoring")
+def my_mentoring(user: EmployeeUser, db: DbSession) -> dict:
+    return growth.mentoring(db, CandidateService(db).get(user))
+
+
+@router.post("/mentoring/requests", status_code=status.HTTP_201_CREATED)
+def request_mentor(payload: MentorshipCreateRequest, user: EmployeeUser, db: DbSession) -> dict:
+    return growth.request_mentor(db, CandidateService(db).get(user), payload.mentor_id, payload.skill, payload.message)
+
+
+@router.post("/mentoring/requests/{request_id}/respond")
+def respond_mentoring(request_id: int, payload: MentorshipRespondRequest, user: EmployeeUser, db: DbSession) -> dict:
+    return growth.respond(db, CandidateService(db).get(user), request_id, payload.accept)
+
+
+@router.get("/hr/learning-resources")
+def learning_resources(user: HrUser, db: DbSession) -> list[dict]:
+    return growth.list_resources(db)
+
+
+@router.post("/hr/learning-resources", status_code=status.HTTP_201_CREATED)
+def add_learning_resource(payload: LearningResourceCreate, user: HrUser, db: DbSession) -> dict:
+    return growth.add_resource(db, payload.skill, payload.title, payload.url, payload.provider, payload.duration_hours)
+
+
+@router.delete("/hr/learning-resources/{resource_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_learning_resource(resource_id: int, user: HrUser, db: DbSession) -> None:
+    growth.delete_resource(db, resource_id)

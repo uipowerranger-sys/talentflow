@@ -17,22 +17,39 @@ from app.core.security import hash_password
 from app.models import Candidate, User
 
 FIELD_ALIASES = {
-    "email": {"email", "work email", "work_email", "email address", "email_address", "mail"},
-    "full_name": {"full_name", "full name", "name", "employee name", "display name", "display_name"},
-    "employee_number": {"employee_number", "employee number", "employee id", "employee_id", "emp id", "worker id", "id"},
-    "department": {"department", "dept", "team", "org unit", "organization"},
-    "job_title": {"job_title", "job title", "title", "position", "designation"},
+    "email": {"email", "work email", "workemail", "email address primary", "primary work email", "work_email", "email address", "email_address", "mail"},
+    "full_name": {"full_name", "full name", "name", "employee name", "display name", "display_name", "displayname", "worker", "legal name", "preferred name"},
+    "employee_number": {"employee_number", "employee number", "employee id", "employee_id", "emp id", "worker id", "id", "userid", "user id", "employeeid", "workerid"},
+    "department": {"department", "dept", "team", "org unit", "organization", "supervisory organization", "cost center"},
+    "job_title": {"job_title", "job title", "jobtitle", "title", "position", "designation", "business title"},
     "years_experience": {"years_experience", "years experience", "experience", "experience years", "total experience"},
     "highest_education": {"highest_education", "highest education", "education", "qualification"},
-    "status": {"status", "employment status", "employment_status", "active"},
+    "status": {"status", "employment status", "employment_status", "active", "active status", "worker status"},
 }
-INACTIVE_VALUES = {"inactive", "terminated", "left", "resigned", "false", "no", "0", "disabled", "deactivated"}
+INACTIVE_VALUES = {"inactive", "terminated", "left", "resigned", "false", "no", "0", "disabled", "deactivated", "f", "t_inactive"}
 MAX_ROWS = 20000
 
 
+def _normalise(text: str) -> str:
+    return " ".join(text.replace("_", " ").replace("-", " ").strip().casefold().split())
+
+
+_NORMALISED_ALIASES = {field: {_normalise(alias) for alias in aliases} for field, aliases in FIELD_ALIASES.items()}
+
+
 def _canonical_field(header: str) -> str | None:
-    key = header.strip().casefold()
-    return next((field for field, aliases in FIELD_ALIASES.items() if key in aliases), None)
+    key = _normalise(header)
+    return next((field for field, aliases in _NORMALISED_ALIASES.items() if key in aliases), None)
+
+
+def normalise_record(raw: dict) -> dict:
+    """Map an HR-system record with arbitrary field names onto TalentFlow's employee fields."""
+    record: dict = {}
+    for name, value in raw.items():
+        field = _canonical_field(str(name))
+        if field and field not in record and value not in (None, ""):
+            record[field] = value.get("Descriptor", value) if isinstance(value, dict) else value
+    return record
 
 
 def parse_csv(content: bytes) -> list[dict]:

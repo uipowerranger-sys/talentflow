@@ -16,9 +16,11 @@ from app.core.security import create_access_token, hash_password, verify_passwor
 from app.models import Application, ApplicationStatusHistory, Candidate, CandidateSkill, Job, JobCategory, JobSkill, MatchResult, Message, MessageThread, Resume, SavedJob, Skill, User
 from app.repositories import ApplicationRepository, CandidateRepository, JobRepository, MatchRepository, ResumeRepository, UserRepository
 from app.storage import resume_storage
+from app import ai_skills, notifications, workflow
 from app import skills_taxonomy as taxonomy
 
 logger = logging.getLogger(__name__)
+RESUME_SOURCES = ("resume", "inferred")
 
 
 class AuthService:
@@ -61,12 +63,12 @@ class MatchingService:
     @staticmethod
     def has_analyzed_resume(candidate: Candidate) -> bool:
         latest_resume = max(candidate.resumes, key=lambda item: item.created_at) if candidate.resumes else None
-        resume_skills = [link for link in candidate.skills if link.source == "resume"]
+        resume_skills = [link for link in candidate.skills if link.source in RESUME_SOURCES]
         return bool(latest_resume and latest_resume.status == "completed" and resume_skills)
 
     @staticmethod
     def resume_skill_names(candidate: Candidate) -> list[str]:
-        return [link.skill.name for link in candidate.skills if link.source == "resume"]
+        return [link.skill.name for link in candidate.skills if link.source in RESUME_SOURCES]
 
     @classmethod
     def shares_skills(cls, candidate: Candidate, job: Job) -> bool:
@@ -139,7 +141,7 @@ class CandidateService:
         latest_resume = max(candidate.resumes, key=lambda item: item.created_at) if candidate.resumes else None
         return {"id": candidate.id, "full_name": candidate.full_name, "years_experience": candidate.years_experience,
                 "highest_education": candidate.highest_education, "desired_role": candidate.desired_role,
-                "email": user.email, "skills": [link.skill.name for link in candidate.skills if link.source == "resume"] if latest_resume and latest_resume.status == "completed" else [],
+                "email": user.email, "skills": [link.skill.name for link in candidate.skills if link.source in RESUME_SOURCES] if latest_resume and latest_resume.status == "completed" else [],
                 "resume": {"id": latest_resume.id, "filename": latest_resume.original_filename, "status": latest_resume.status} if latest_resume else None}
 
     def skills(self, user: User) -> list[dict]:
@@ -257,6 +259,8 @@ class ApplicationService:
         except IntegrityError:
             self.db.rollback()
             raise HTTPException(status_code=409, detail="You have already applied to this job") from None
+        workflow.notify_new_application(self.db, application, candidate, job)
+        self.db.commit()
         self.db.refresh(application)
         return application
 
@@ -406,21 +410,9 @@ class StaffService:
     def delete_job(self, hr: User, job_id: int) -> dict:
         job = self._owned_job(hr, job_id)
         job.is_active = False
+        closed = workflow.close_open_applications(self.db, job, hr, "This role has been closed.")
         self.db.commit()
-        return {"job_id": job.id, "deleted": True}
-
-    def select_employee(self, hr: User, application_id: int) -> dict:
-        application = self.db.get(Application, application_id)
-        if application is None:
-            raise HTTPException(status_code=404, detail="Application not found")
-        job = self._owned_job(hr, application.job_id)
-        if not job.is_active:
-            raise HTTPException(status_code=409, detail="This job is already closed")
-        application.status = "SELECTED"
-        self.db.add(ApplicationStatusHistory(application_id=application.id, status="SELECTED"))
-        job.is_active = False
-        self.db.commit()
-        return {"application_id": application.id, "status": application.status, "job_id": job.id, "job_closed": True}
+        return {"job_id": job.id, "deleted": True, "applications_closed": closed}
 
     def employees(self) -> list[dict]:
         rows = self.db.scalars(select(Candidate).options(selectinload(Candidate.user), selectinload(Candidate.skills).selectinload(CandidateSkill.skill), selectinload(Candidate.resumes))).all()
@@ -458,6 +450,10 @@ class StaffService:
         self.db.add(thread)
         self.db.flush()
         self.db.add(Message(thread_id=thread.id, sender_id=employee.id, body=body.strip()))
+        for hr in self.db.scalars(select(User).where(User.role == "hr", User.is_active.is_(True))).all():
+            notifications.notify(self.db, hr, "message_new", f"New message: {subject.strip()[:150]}",
+                                 f"{self.user_name(employee)} wrote: {body.strip()[:500]}", link="/staff#hr-messages", email=False)
+        notifications.alert_hr(f"New TalentFlow message from {self.user_name(employee)}: {subject.strip()}")
         self.db.commit()
         return {"id": thread.id, "subject": thread.subject}
 
@@ -470,6 +466,9 @@ class StaffService:
         thread.assigned_hr_id = hr.id
         thread.updated_at = datetime.now(timezone.utc)
         self.db.add(Message(thread_id=thread.id, sender_id=hr.id, body=body.strip()))
+        employee = self.db.get(User, thread.employee_id)
+        if employee:
+            notifications.notify(self.db, employee, "message_reply", f"HR replied: {thread.subject[:150]}", body.strip()[:1000], link="/messages")
         self.db.commit()
         return {"success": True}
 
@@ -519,7 +518,7 @@ class ResumeService:
 
     def _clear_resume_profile_data(self, candidate: Candidate) -> None:
         extracted_skills = self.db.scalars(select(CandidateSkill).where(
-            CandidateSkill.candidate_id == candidate.id, CandidateSkill.source == "resume"
+            CandidateSkill.candidate_id == candidate.id, CandidateSkill.source.in_(RESUME_SOURCES)
         )).all()
         for skill in extracted_skills:
             self.db.delete(skill)
@@ -595,24 +594,36 @@ class ResumeService:
             explicit_resume_heading = re.search(r"\b(?:resume|curriculum vitae|work experience|employment history|professional summary|professional experience|career objective)\b", normalized_text)
             has_contact = re.search(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[\d() .-]{7,}\d)", normalized_text)
             has_resume_structure = bool(explicit_resume_heading or (has_contact and len(resume_sections) >= 3))
-            if candidate is None or len(text.strip()) < 100 or len(resume_sections) < 2 or not has_resume_structure or not found:
+            inference = ai_skills.infer(text, [skill.name for skill in available]) if has_resume_structure else None
+            by_name = {skill.name.casefold(): skill for skill in available}
+            inferred = {name.casefold(): by_name[name.casefold()] for name in (inference.skills if inference else {})
+                        if name.casefold() in by_name and name.casefold() not in found}
+            implied_keys = taxonomy.expand([skill.name for skill in [*found.values(), *inferred.values()]])
+            for skill in available:
+                key = skill.name.casefold()
+                if key not in found and key not in inferred and taxonomy.canonical(skill.name) in implied_keys:
+                    inferred[key] = skill
+            if candidate is None or len(text.strip()) < 100 or len(resume_sections) < 2 or not has_resume_structure or not (found or inferred):
                 resume.status = "failed"
                 resume.error_message = "This file does not contain enough resume information and recognizable job skills. Upload a text-based PDF or DOCX resume."
                 db.commit()
                 return
             resume.extracted_text = text[:1_000_000]
-            for skill in found.values():
-                existing_skill = db.scalar(select(CandidateSkill).where(
-                    CandidateSkill.candidate_id == candidate.id,
-                    CandidateSkill.skill_id == skill.id,
-                ))
-                if existing_skill is None:
-                    db.add(CandidateSkill(candidate_id=candidate.id, skill_id=skill.id, source="resume"))
-                else:
-                    existing_skill.source = "resume"
+            for source, skills in (("resume", found.values()), ("inferred", inferred.values())):
+                for skill in skills:
+                    existing_skill = db.scalar(select(CandidateSkill).where(
+                        CandidateSkill.candidate_id == candidate.id,
+                        CandidateSkill.skill_id == skill.id,
+                    ))
+                    if existing_skill is None:
+                        db.add(CandidateSkill(candidate_id=candidate.id, skill_id=skill.id, source=source))
+                    else:
+                        existing_skill.source = source
             experience = re.search(r"(\d+(?:\.\d+)?)\s*\+?\s+years?", text, re.IGNORECASE)
             if experience:
                 candidate.years_experience = float(experience.group(1))
+            elif inference and inference.years_experience is not None:
+                candidate.years_experience = inference.years_experience
             education = next((label for label, level, _ in taxonomy.EDUCATION_LEVELS
                               if taxonomy.education_level(text[:20000]) == level), None)
             if education:

@@ -23,7 +23,7 @@ export function JobSearchPage() {
   const { data: jobs = [] } = useJobs();
   const { data: savedJobs = [] } = useQuery({ queryKey: ['saved-jobs'], queryFn: async () => (await api<{ jobs: ApiJob[] }>('/jobs/saved')).jobs.map(toJob) });
   const { data: profile } = useQuery({ queryKey: ['profile'], queryFn: () => api<ResumeProfile>('/candidates/me') });
-  const [view, setView] = useState<View>('jobs');
+  const [view, setView] = useState<View>(() => new URLSearchParams(window.location.search).get('view') === 'saved' ? 'saved' : 'jobs');
   const [resumeId, setResumeId] = useState<number | null>(null);
   const [resumeComplete, setResumeComplete] = useState(false);
   const [resumeNotice, setResumeNotice] = useState('');

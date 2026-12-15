@@ -79,3 +79,10 @@ def give_resume_skills(db, user, skills, years=0.0, education=None, desired_role
         db.add(CandidateSkill(candidate_id=candidate.id, skill_id=skill.id, source="resume"))
     db.commit()
     return candidate
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limits():
+    from app import ratelimit
+    ratelimit.reset_local()
+    yield

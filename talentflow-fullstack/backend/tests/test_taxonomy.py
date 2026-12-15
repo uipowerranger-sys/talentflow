@@ -34,3 +34,9 @@ def test_education_levels_and_role_similarity():
     assert taxonomy.role_similarity("Backend Developer", "Senior Backend Developer", "Engineering") == 1.0
     assert taxonomy.role_similarity("Data Scientist", "Frontend Developer", "Engineering") == 0.0
     assert taxonomy.role_similarity(None, "Anything", "Any") == 1.0
+
+
+def test_implied_skills_count_toward_requirements():
+    assert {"react", "javascript"} <= taxonomy.expand(["Next.js"])
+    matched, related, missing, _ = taxonomy.compare(["Next.js", "Django"], ["JavaScript", "Python", "SQL", "Go"])
+    assert matched == ["JavaScript", "Python", "SQL"] and missing == ["Go"]
