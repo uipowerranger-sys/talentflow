@@ -4,6 +4,7 @@ import { useSelector } from 'react-redux';
 import type { RootState } from '../store';
 import { LoginPage } from '../features/auth/LoginPage';
 import { RegisterPage } from '../features/auth/RegisterPage';
+import { SsoCallbackPage } from '../features/auth/SsoCallbackPage';
 import { JobSearchPage } from '../features/jobs/JobSearchPage';
 import { StaffDashboard } from '../features/staff/StaffDashboard';
 import { EmployeeMessagesPage } from '../features/messages/EmployeeMessagesPage';
@@ -26,6 +27,7 @@ export function App() {
       <Route path="/" element={<HomeRedirect />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
+      <Route path="/sso/callback" element={<SsoCallbackPage />} />
       <Route path="/jobs" element={<RoleRoute roles={['employee']}><JobSearchPage /></RoleRoute>} />
       <Route path="/messages" element={<RoleRoute roles={['employee']}><EmployeeMessagesPage /></RoleRoute>} />
       <Route path="/staff" element={<RoleRoute roles={['hr', 'admin']}><StaffDashboard /></RoleRoute>} />

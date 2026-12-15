@@ -1,12 +1,17 @@
+import secrets
 from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, File, Query, UploadFile, status
+from fastapi import APIRouter, Cookie, File, Header, HTTPException, Query, UploadFile, status
+from fastapi.responses import RedirectResponse
 from redis import Redis
 from rq import Queue
 
 from app.api.dependencies import AdminUser, CurrentUser, DbSession, EmployeeUser, HrUser
 from app.core.config import settings
 from app.schemas import ApplicationDecisionRequest, ApplicationOut, CandidateSkillCreate, CandidateSkillUpdate, CreateHrRequest, JobCreateRequest, JobUpdateRequest, LoginRequest, LookupCreateRequest, LookupUpdateRequest, MessageCreateRequest, MessageReplyRequest, RegisterRequest, ResumeStatusOut, TokenResponse
+from app import hris, insights, sso
+from app.schemas import HrisSyncRequest
 from app.services import ApplicationService, AuthService, CandidateService, JobService, ResumeService, SavedJobService, StaffService
 
 router = APIRouter()
@@ -14,12 +19,46 @@ router = APIRouter()
 
 @router.post("/auth/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, db: DbSession) -> dict[str, str]:
+    if not settings.employee_self_registration:
+        raise HTTPException(status_code=403, detail="Self-registration is turned off. Sign in with your company account.")
     return AuthService(db).register(payload.email, payload.password, payload.full_name)
 
 
 @router.post("/auth/login", response_model=TokenResponse)
 def login(payload: LoginRequest, db: DbSession) -> dict[str, str]:
     return AuthService(db).login(payload.email, payload.password)
+
+
+@router.get("/auth/options")
+def auth_options() -> dict:
+    return {"sso_enabled": settings.sso_enabled, "sso_provider_name": settings.oidc_provider_name,
+            "self_registration": settings.employee_self_registration}
+
+
+@router.get("/auth/sso/login")
+def sso_login() -> RedirectResponse:
+    url, state_cookie = sso.start_login()
+    response = RedirectResponse(url, status_code=status.HTTP_302_FOUND)
+    secure = settings.oidc_redirect_uri.startswith("https://")
+    response.set_cookie(sso.STATE_COOKIE, state_cookie, max_age=sso.STATE_TTL_SECONDS, httponly=True, secure=secure,
+                        samesite="lax", path=f"{settings.api_prefix}/auth/sso")
+    return response
+
+
+@router.get("/auth/sso/callback")
+def sso_callback(db: DbSession, code: str | None = None, state: str | None = None, error: str | None = None,
+                 error_description: str | None = None,
+                 talentflow_sso: Annotated[str | None, Cookie()] = None) -> RedirectResponse:
+    target = f"{settings.frontend_url.rstrip('/')}/sso/callback"
+    try:
+        if error or not code or not state:
+            raise HTTPException(status_code=400, detail=error_description or error or "Sign-in was cancelled")
+        token = sso.complete_login(db, code, state, talentflow_sso)
+        response = RedirectResponse(f"{target}#token={quote(token)}", status_code=status.HTTP_302_FOUND)
+    except HTTPException as failure:
+        response = RedirectResponse(f"{target}#error={quote(str(failure.detail))}", status_code=status.HTTP_302_FOUND)
+    response.delete_cookie(sso.STATE_COOKIE, path=f"{settings.api_prefix}/auth/sso")
+    return response
 
 
 @router.get("/auth/me")
@@ -31,6 +70,32 @@ def auth_me(user: CurrentUser) -> dict:
 @router.post("/admin/hr", status_code=status.HTTP_201_CREATED)
 def create_hr(payload: CreateHrRequest, admin: AdminUser, db: DbSession) -> dict:
     return AuthService(db).create_hr(payload.email, payload.password, payload.full_name)
+
+
+@router.post("/admin/employees/import")
+async def import_employees(admin: AdminUser, db: DbSession, file: Annotated[UploadFile, File(description="CSV export from your HR system")]) -> dict:
+    content = await file.read(5 * 1024 * 1024 + 1)
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="The CSV must be 5 MB or smaller")
+    try:
+        records = hris.parse_csv(content)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    return hris.sync_employees(db, records)
+
+
+@router.post("/integrations/hris/employees")
+def hris_sync(payload: HrisSyncRequest, db: DbSession, x_api_key: Annotated[str | None, Header()] = None) -> dict:
+    if not settings.hris_sync_token:
+        raise HTTPException(status_code=404, detail="HR system sync is not configured")
+    if not x_api_key or not secrets.compare_digest(x_api_key, settings.hris_sync_token):
+        raise HTTPException(status_code=401, detail="Invalid sync key")
+    return hris.sync_employees(db, [record.model_dump() for record in payload.employees])
+
+
+@router.get("/hr/insights")
+def hr_insights(user: HrUser, db: DbSession) -> dict:
+    return insights.hr_insights(db)
 
 
 @router.get("/jobs")

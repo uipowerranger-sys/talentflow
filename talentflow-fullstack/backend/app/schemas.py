@@ -128,6 +128,7 @@ class JobOut(BaseModel):
     match_score: int | None = None
     can_apply: bool = False
     matched_skills: list[str] = Field(default_factory=list)
+    related_skills: list[str] = Field(default_factory=list)
     missing_skills: list[str] = Field(default_factory=list)
     skill_match: int | None = None
     experience_match: int | None = None
@@ -139,6 +140,7 @@ class MatchOut(BaseModel):
     match_score: int
     can_apply: bool
     matched_skills: list[str]
+    related_skills: list[str] = Field(default_factory=list)
     missing_skills: list[str]
     skill_match: int
     experience_match: int
@@ -158,3 +160,18 @@ class ApplicationOut(BaseModel):
     message: str = "Application submitted successfully"
     application_id: int
     status: str
+
+
+class HrisEmployee(BaseModel):
+    email: str = Field(max_length=320)
+    full_name: str | None = Field(default=None, max_length=160)
+    employee_number: str | None = Field(default=None, max_length=80)
+    department: str | None = Field(default=None, max_length=120)
+    job_title: str | None = Field(default=None, max_length=200)
+    years_experience: float | None = Field(default=None, ge=0, le=60)
+    highest_education: str | None = Field(default=None, max_length=80)
+    status: str | None = Field(default="active", max_length=40)
+
+
+class HrisSyncRequest(BaseModel):
+    employees: list[HrisEmployee] = Field(max_length=20000)

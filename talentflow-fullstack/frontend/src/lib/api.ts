@@ -1,4 +1,4 @@
-const apiBase = import.meta.env.VITE_API_BASE_URL || '/api';
+export const apiBase = import.meta.env.VITE_API_BASE_URL || '/api';
 
 type ApiError = { detail?: string };
 
@@ -19,7 +19,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export type ApiJob = {
   job_id: number; title: string; category: string;
   experience: string; employment_type: string; posted_at: string; required_skills: string[];
-  description: string; match_score: number | null; can_apply: boolean; matched_skills: string[];
+  description: string; match_score: number | null; can_apply: boolean; matched_skills: string[]; related_skills?: string[];
   missing_skills: string[]; skill_match: number | null; experience_match: number | null;
   technology_match: number | null;
 };
@@ -27,12 +27,12 @@ export type ApiJob = {
 export type Job = {
   job_id: number; title: string; experience: string;
   employment_type: string; posted_date: string; category: string; skills: string[];
-  match_score: number | null; matched_skills: string[]; missing_skills: string[];
+  match_score: number | null; matched_skills: string[]; related_skills: string[]; missing_skills: string[];
   skill_match: number | null; experience_match: number | null; technology_match: number | null; description: string;
 };
 
 export function toJob(job: ApiJob): Job {
-  return { ...job, posted_date: job.posted_at, skills: job.required_skills,
+  return { ...job, posted_date: job.posted_at, skills: job.required_skills, related_skills: job.related_skills || [],
     match_score: job.match_score, skill_match: job.skill_match,
     experience_match: job.experience_match, technology_match: job.technology_match };
 }
