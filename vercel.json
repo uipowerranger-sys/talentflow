@@ -1,0 +1,23 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm ci --prefix talentflow-fullstack/frontend",
+  "buildCommand": "npm run build --prefix talentflow-fullstack/frontend",
+  "outputDirectory": "talentflow-fullstack/frontend/dist",
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 120,
+      "includeFiles": "talentflow-fullstack/backend/**",
+      "excludeFiles": "{talentflow-fullstack/frontend/**,talentflow-fullstack/backend/tests/**,talentflow-fullstack/backend/var/**,**/__pycache__/**}"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "/api/index" },
+    { "source": "/health", "destination": "/api/index" },
+    { "source": "/health/:path*", "destination": "/api/index" },
+    { "source": "/:path*", "destination": "/index.html" }
+  ],
+  "crons": [
+    { "path": "/api/cron/hris-sync", "schedule": "0 2 * * *" }
+  ]
+}

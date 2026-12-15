@@ -1,24 +1,45 @@
+import os
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+ON_VERCEL = bool(os.getenv("VERCEL"))
+
+
+def _vercel_url() -> str:
+    host = os.getenv("VERCEL_PROJECT_PRODUCTION_URL") or os.getenv("VERCEL_URL") or ""
+    return f"https://{host}" if host else ""
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     app_name: str = "TalentFlow API"
-    environment: str = "development"
+    environment: str = Field(default_factory=lambda: "production" if ON_VERCEL else "development")
     api_prefix: str = "/api"
-    database_url: str = "postgresql+psycopg://talentflow:talentflow@localhost:5432/talentflow"
+    # Vercel's Postgres integrations (Neon) provide DATABASE_URL or POSTGRES_URL.
+    database_url: str = Field(default_factory=lambda: os.getenv("POSTGRES_URL") or "postgresql+psycopg://talentflow:talentflow@localhost:5432/talentflow")
     jwt_secret_key: str = "replace-this-before-deploying"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = Field(default_factory=lambda: _vercel_url() or "http://localhost:5173")
+    # Where resume files are kept: local (RESUME_STORAGE_DIR), database, or azure (set automatically
+    # when AZURE_STORAGE_CONNECTION_STRING is set). Vercel has no persistent disk, so it defaults to database.
+    resume_storage: str = Field(default_factory=lambda: "database" if ON_VERCEL else "local")
     resume_storage_dir: str = "./var/resumes"
     azure_storage_connection_string: str = ""
     azure_resume_container: str = "resumes"
-    max_resume_size_bytes: int = 10 * 1024 * 1024
-    redis_url: str = "redis://localhost:6379/0"
+    # 4 MB fits within the request-size limit of serverless hosts such as Vercel (4.5 MB).
+    max_resume_size_bytes: int = 4 * 1024 * 1024
+    # Redis for the background worker and shared rate limits. Leave empty to do background work
+    # within the request (the default on Vercel, which has no worker).
+    redis_url: str = Field(default_factory=lambda: "" if ON_VERCEL else "redis://localhost:6379/0")
+    # Apply database migrations and create the initial admin when the API starts (default on Vercel).
+    auto_migrate: bool = ON_VERCEL
+    # Secret Vercel Cron sends as a Bearer token to /api/cron/* endpoints.
+    cron_secret: str = ""
     match_weight_required_skills: float = 0.40
     match_weight_experience: float = 0.25
     match_weight_technical_stack: float = 0.20
@@ -30,8 +51,8 @@ class Settings(BaseSettings):
     oidc_client_secret: str = ""
     oidc_provider_name: str = "your company account"
     oidc_scopes: str = "openid email profile"
-    oidc_redirect_uri: str = ""
-    frontend_url: str = "http://localhost:5173"
+    oidc_redirect_uri: str = Field(default_factory=lambda: f"{_vercel_url()}/api/auth/sso/callback" if _vercel_url() else "")
+    frontend_url: str = Field(default_factory=lambda: _vercel_url() or "http://localhost:5173")
     sso_allowed_domains: str = ""
     sso_auto_provision: bool = True
     employee_self_registration: bool = True
@@ -77,6 +98,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def serverless(self) -> bool:
+        return ON_VERCEL
 
     @property
     def sqlalchemy_database_url(self) -> str:

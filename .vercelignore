@@ -1,0 +1,16 @@
+# Only the full-stack app is deployed to Vercel.
+*.zip
+/src
+/index.html
+/package.json
+/package-lock.json
+/tsconfig.json
+/vite.config.ts
+/render.yaml
+**/node_modules
+**/dist
+**/__pycache__
+**/.venv
+**/venv
+talentflow-fullstack/backend/tests
+talentflow-fullstack/backend/var

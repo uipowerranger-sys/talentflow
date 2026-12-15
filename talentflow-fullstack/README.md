@@ -137,6 +137,29 @@ backend/    FastAPI, SQLAlchemy, Alembic migrations, resume parsing
 docker-compose.yml   frontend, API, PostgreSQL, Redis, resume worker
 ```
 
+## Deploy to Vercel
+
+The repository root holds everything Vercel needs: `vercel.json`, the Python API function `api/index.py` and its `requirements.txt`. One Vercel project serves the React app and the API on the same domain, so no CORS or API URL settings are needed.
+
+1. In Vercel, choose **Add New → Project** and import this GitHub repository. Keep the root directory as the repository root; `vercel.json` sets the build.
+2. Add a PostgreSQL database: in the project, open **Storage**, add **Neon** (Postgres) from the Marketplace and connect it to the project. This sets `DATABASE_URL`.
+3. Under **Settings → Environment Variables**, add:
+   - `JWT_SECRET_KEY`: a long random value, for example the output of `openssl rand -hex 32`. Required.
+   - `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD` (at least 12 characters): the first admin account.
+   - `CRON_SECRET`: a long random value. Vercel Cron sends it when it runs the nightly HR-system sync.
+   - Any optional settings from `backend/.env.example`: single sign-on, HR-system connector, email, Slack/Teams, AI skill inference.
+4. Deploy, then sign in with the admin account.
+
+How the app runs on Vercel:
+
+- **Database migrations** run automatically when the API starts (`AUTO_MIGRATE`, on by default on Vercel), and the first admin is created then.
+- **Resume analysis and emails** run within the request, because Vercel has no background worker. Set `REDIS_URL` only if you also run a worker elsewhere.
+- **Resume files** are stored in the database (`RESUME_STORAGE=database`), because Vercel has no persistent disk. Set `AZURE_STORAGE_CONNECTION_STRING` to use Azure Blob Storage instead.
+- **Resumes** must be 4 MB or smaller, to fit Vercel's request-size limit.
+- **HR-system sync** runs every night at 02:00 UTC through Vercel Cron (`/api/cron/hris-sync`) when `HRIS_PROVIDER` and `CRON_SECRET` are set. Admins can also run it from the admin console.
+- **Single sign-on:** register `https://<your-domain>/api/auth/sso/callback` with your identity provider. The redirect URI and frontend URL default to the project's production domain.
+- **Rate limits** are counted per server instance unless `REDIS_URL` is set, so they are looser than with Redis.
+
 ## Deploy to Render
 
 This repository includes a root-level `render.yaml` Blueprint for the frontend, FastAPI API, PostgreSQL database, Redis-compatible queue, and resume worker. From the Render dashboard, choose **New > Blueprint**, connect this GitHub repository, and review the resources and any charges before creating them.

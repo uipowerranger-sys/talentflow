@@ -10,7 +10,7 @@ from sqlalchemy import text
 from app.api.routes import router
 from app.core.config import settings
 if settings.environment.lower() not in {"development", "dev", "test"} and settings.jwt_secret_key == "replace-this-before-deploying":
-    raise RuntimeError("Set JWT_SECRET_KEY to a strong secret before running outside development")
+    raise RuntimeError("Set JWT_SECRET_KEY to a long random secret (for example the output of `openssl rand -hex 32`) before running outside development")
 
 app = FastAPI(title=settings.app_name, version="1.0.0")
 app.add_middleware(
@@ -60,11 +60,12 @@ def ready() -> JSONResponse:
         checks["database"] = "ok"
     except Exception:
         checks["database"] = "unavailable"
-    try:
-        from redis import Redis
-        Redis.from_url(settings.redis_url, socket_connect_timeout=1, socket_timeout=1).ping()
-        checks["queue"] = "ok"
-    except Exception:
-        checks["queue"] = "unavailable"
+    if settings.redis_url:
+        try:
+            from redis import Redis
+            Redis.from_url(settings.redis_url, socket_connect_timeout=1, socket_timeout=1).ping()
+            checks["queue"] = "ok"
+        except Exception:
+            checks["queue"] = "unavailable"
     healthy = all(value == "ok" for value in checks.values())
     return JSONResponse({"status": "ok" if healthy else "degraded", "checks": checks}, status_code=200 if healthy else 503)

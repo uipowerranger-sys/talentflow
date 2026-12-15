@@ -8,7 +8,8 @@ from app.models import Base
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.sqlalchemy_database_url.replace("%", "%%"))
-if config.config_file_name is not None:
+# Skip logging setup when migrations run inside the API (app.startup), so the app's loggers keep working.
+if config.config_file_name is not None and config.attributes.get("configure_logger", True):
     fileConfig(config.config_file_name)
 target_metadata = Base.metadata
 

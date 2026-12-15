@@ -5,13 +5,11 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Cookie, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import RedirectResponse, Response
-from redis import Redis
-from rq import Queue
 
 from app.api.dependencies import AdminUser, CurrentUser, DbSession, EmployeeUser, HrUser
 from app.core.config import settings
 from app.schemas import ApplicationDecisionRequest, ApplicationOut, CandidateSkillCreate, CandidateSkillUpdate, CreateHrRequest, JobCreateRequest, JobUpdateRequest, LoginRequest, LookupCreateRequest, LookupUpdateRequest, MessageCreateRequest, MessageReplyRequest, RegisterRequest, ResumeStatusOut, TokenResponse
-from app import connectors, growth, ratelimit, hris, insights, notifications, sso, workflow
+from app import connectors, growth, jobs, ratelimit, hris, insights, notifications, sso, workflow
 from app.schemas import HrisSyncRequest, LearningResourceCreate, MentorProfileRequest, MentorshipCreateRequest, MentorshipRespondRequest, NotificationReadRequest
 from app.services import ApplicationService, AuthService, CandidateService, JobService, ResumeService, SavedJobService, StaffService
 
@@ -108,6 +106,16 @@ def integrations_status(admin: AdminUser, db: DbSession) -> dict:
 
 @router.post("/admin/integrations/sync")
 def integrations_sync(admin: AdminUser, db: DbSession) -> dict:
+    return connectors.run_sync(db)
+
+
+@router.get("/cron/hris-sync")
+def cron_hris_sync(db: DbSession, authorization: Annotated[str | None, Header()] = None) -> dict:
+    """Scheduled HR-system sync for Vercel Cron, which sends `Authorization: Bearer <CRON_SECRET>`."""
+    if not settings.cron_secret or not secrets.compare_digest(authorization or "", f"Bearer {settings.cron_secret}"):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid cron secret")
+    if not connectors.configured():
+        return {"status": "skipped", "message": "No HR-system connector is configured"}
     return connectors.run_sync(db)
 
 
@@ -214,9 +222,10 @@ async def upload_resume(
 ) -> dict:
     candidate = CandidateService(db).get(user)
     resume = await ResumeService(db).upload(candidate, file)
-    queue = Queue("talentflow-resumes", connection=Redis.from_url(settings.redis_url))
-    queue.enqueue(ResumeService.process, resume.id, job_timeout=300)
-    return {"resume_id": resume.id, "status": resume.status, "original_filename": resume.original_filename}
+    jobs.enqueue(ResumeService.process, resume.id, timeout=300)
+    db.refresh(resume)
+    return {"resume_id": resume.id, "status": resume.status, "original_filename": resume.original_filename,
+            "error_message": resume.error_message}
 
 
 @router.get("/resumes/status/{resume_id}", response_model=ResumeStatusOut)

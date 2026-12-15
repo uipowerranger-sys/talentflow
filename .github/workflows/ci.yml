@@ -44,6 +44,11 @@ jobs:
         run: alembic downgrade 0005_job_catalog && alembic upgrade head
       - name: Tests
         run: python -m pytest -q
+      - name: Vercel requirements match the backend's
+        run: diff <(grep -v '^#' ../../requirements.txt | sed 's/^fastapi>=/fastapi[standard]>=/') requirements.txt
+      - name: Vercel entry point starts and prepares the database
+        working-directory: .
+        run: VERCEL=1 python -c "import api.index"
   frontend:
     runs-on: ubuntu-latest
     defaults:

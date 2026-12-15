@@ -35,7 +35,7 @@ def _redis_client():
 
 
 def _hit(key: str, window: int) -> int:
-    client = _redis_client() if settings.environment.lower() != "test" else None
+    client = _redis_client() if settings.redis_url and settings.environment.lower() != "test" else None
     if client is not None:
         try:
             pipe = client.pipeline()

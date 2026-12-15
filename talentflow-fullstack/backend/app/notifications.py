@@ -8,6 +8,7 @@ import httpx
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app import jobs
 from app.core.config import settings
 from app.models import Notification, User, utcnow
 
@@ -30,15 +31,9 @@ def alert_hr(text: str) -> None:
 
 def _enqueue(func, *args) -> None:
     try:
-        from redis import Redis
-        from rq import Queue
-        Queue("talentflow-resumes", connection=Redis.from_url(settings.redis_url)).enqueue(func, *args, job_timeout=60)
+        jobs.enqueue(func, *args, timeout=60)
     except Exception:  # Delivery is best-effort; the in-app notification is the record.
-        logger.warning("Could not queue %s; delivering inline", func.__name__)
-        try:
-            func(*args)
-        except Exception:
-            logger.exception("Notification delivery failed")
+        logger.exception("Notification delivery failed")
 
 
 def send_email(to: str, subject: str, body: str) -> None:

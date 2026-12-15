@@ -12,7 +12,7 @@ depends_on = None
 
 def _initial_metadata() -> MetaData:
     metadata = MetaData()
-    later_tables = {"saved_jobs", "message_threads", "messages", "job_categories", "notifications", "learning_resources", "mentorship_requests", "hris_sync_runs"}
+    later_tables = {"saved_jobs", "message_threads", "messages", "job_categories", "notifications", "learning_resources", "mentorship_requests", "hris_sync_runs", "stored_files"}
     later_columns = {"users": {"full_name", "sso_subject", "employee_number", "department"}, "jobs": {"created_by_user_id"},
                      "candidate_skills": {"source"}, "match_results": {"related_skills"},
                      "candidates": {"is_mentor", "mentor_bio"}, "applications": {"hr_note", "updated_at"},
