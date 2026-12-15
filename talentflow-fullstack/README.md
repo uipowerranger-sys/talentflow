@@ -10,6 +10,51 @@ TalentFlow is a role-based internal employee experience application. React/Vite 
 
 The API enforces these roles independently of frontend navigation. Do not register HR/admin accounts through the employee registration page.
 
+## Matching
+
+Resume skills are matched to job skills through a skill taxonomy (`backend/app/skills_taxonomy.py`):
+
+- **Aliases count as the same skill:** "JS" = "JavaScript", "ReactJS" = "React", "k8s" = "Kubernetes", "Postgres" = "PostgreSQL".
+- **Related skills earn half credit:** MySQL experience counts toward a PostgreSQL requirement, Vue toward React, AWS toward Azure. Employees see these as "Related experience".
+- Education is compared by level (a master's meets a bachelor's requirement), and the role score compares the words in the employee's desired role with the job title.
+
+Extend the `ALIASES` and `RELATED` tables to fit your organization's vocabulary.
+
+## Single sign-on (company accounts)
+
+Any OpenID Connect provider works: Microsoft Entra ID, Google Workspace, Okta, Auth0, Keycloak and others.
+
+1. Register an app with your identity provider. Set its redirect URI to `<api origin>/api/auth/sso/callback`.
+2. Set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`, `FRONTEND_URL` and, optionally, `SSO_ALLOWED_DOMAINS` and `OIDC_PROVIDER_NAME`. See `backend/.env.example`.
+3. The sign-in page then shows **Sign in with <provider>**. First-time users get an employee account (turn this off with `SSO_AUTO_PROVISION=false`). Existing HR and admin accounts are linked by email and keep their role.
+
+To require company sign-in, set `EMPLOYEE_SELF_REGISTRATION=false`.
+
+## HR-system employee sync
+
+- **CSV import:** Admins upload a CSV export from Workday, BambooHR, SAP SuccessFactors or a spreadsheet in the admin console. Columns: `email` (required), `full_name`, `employee_id`, `department`, `years_experience`, `highest_education`, `status`. Common header names such as "Work Email" and "Employee ID" are recognized.
+- **Automatic push:** Set `HRIS_SYNC_TOKEN`, then have your HR system or a scheduled script send `POST /api/integrations/hris/employees` with the header `X-Api-Key: <token>` and a body of `{"employees": [{"email": "...", "full_name": "...", "status": "active"}]}`.
+
+Each record creates or updates an employee. Records with an inactive or terminated status deactivate the account, so that person can no longer sign in. HR and admin accounts are never changed by a sync.
+
+## HR insights
+
+The HR workspace opens with **Talent insights**:
+
+- Open and closed roles, applications awaiting review, internal moves, and time to fill.
+- Average applicant match and employee participation.
+- Skill gaps: how many employees hold each skill your open roles need.
+- Applications per open role.
+- The most common workforce skills and headcount by department.
+
+## Tests
+
+From `backend/`:
+
+```bash
+pip install -r requirements.txt pytest && python -m pytest -q
+```
+
 ## Run locally with Docker
 
 1. Install Docker Desktop and make sure its engine is running.

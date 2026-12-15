@@ -24,6 +24,27 @@ class Settings(BaseSettings):
     match_weight_technical_stack: float = 0.20
     match_weight_domain_role: float = 0.10
     match_weight_education: float = 0.05
+    # Single sign-on with any OpenID Connect provider (Microsoft Entra ID, Google Workspace, Okta, ...).
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_provider_name: str = "your company account"
+    oidc_scopes: str = "openid email profile"
+    oidc_redirect_uri: str = ""
+    frontend_url: str = "http://localhost:5173"
+    sso_allowed_domains: str = ""
+    sso_auto_provision: bool = True
+    employee_self_registration: bool = True
+    # Shared secret for HR-system (HRIS) employee sync; leave empty to disable the endpoint.
+    hris_sync_token: str = ""
+
+    @property
+    def sso_enabled(self) -> bool:
+        return bool(self.oidc_issuer and self.oidc_client_id and self.oidc_client_secret and self.oidc_redirect_uri)
+
+    @property
+    def sso_allowed_domain_list(self) -> list[str]:
+        return [domain.strip().lower().lstrip("@") for domain in self.sso_allowed_domains.split(",") if domain.strip()]
 
     @property
     def cors_origin_list(self) -> list[str]:
